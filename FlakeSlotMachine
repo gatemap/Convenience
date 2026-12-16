@@ -1,9 +1,8 @@
 function startAutoSlotPull() {
-  let isRunning = false;        // 중복 실행 방지 플래그
-  let stopRequested = false;    // ESC 중단 요청 플래그
-  let totalFlakesSum = 0;     // 누적 획득 플레이크 합계
+  let isRunning = false;
+  let stopRequested = false;
+  let totalFlakesSum = 0;
 
-  // ESC 키 입력 시 현재 루프가 끝난 뒤 안전하게 중단
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       stopRequested = true;
@@ -11,10 +10,8 @@ function startAutoSlotPull() {
     }
   });
 
-  // 지정한 밀리초(ms)만큼 대기하는 비동기 헬퍼
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // 버튼이 실제 비활성화 상태인지 판별 (Tailwind disabled:* 클래스 오탐지 방지용)
   function isButtonDisabled(btn) {
     if (!btn) return true;
     if (btn.disabled || btn.getAttribute('disabled') !== null) return true;
@@ -29,7 +26,6 @@ function startAutoSlotPull() {
     return false;
   }
 
-  // 팝업 밖 화면에 있는 초기 '슬롯 당기기' 진입 버튼 탐색
   function findInitialSlotButton() {
     const candidates = [...document.querySelectorAll('button, [role="button"], div[role="button"]')];
     return candidates.find((btn) => {
@@ -41,7 +37,6 @@ function startAutoSlotPull() {
     });
   }
 
-  // 팝업 내부의 슬롯 당기기 버튼과 표시된 잔여 횟수(정수) 추출
   function findInternalSlotButton() {
     const buttons = [...document.querySelectorAll('button, [role="button"]')];
     const slotBtn = buttons.find((btn) => {
@@ -58,7 +53,6 @@ function startAutoSlotPull() {
 
     if (!slotBtn) return { btn: null, count: null };
 
-    // 잔여 횟수 숫자 파싱 (span.stds-text 우선, 없으면 버튼 전체 텍스트에서 추출)
     const span = slotBtn.querySelector('span.stds-text');
     const spanText = span ? span.innerText.trim() : '';
     let count = null;
@@ -75,17 +69,27 @@ function startAutoSlotPull() {
     return { btn: slotBtn, count };
   }
 
-  // 결과 영역(div[data-v-d30009fe])에서 당첨/꽝(10 플레이크) 텍스트의 숫자를 최대 2초간 재시도하며 추출
+  // 당첨/꽝 결과 텍스트에서 "n 플레이크" 숫자 추출
   async function getFlakeRewardWithRetry() {
     const startTime = Date.now();
 
-    while (Date.now() - startTime < 2000) {
-      const containers = [...document.querySelectorAll('div[data-v-d30009fe]')];
-      for (const container of containers) {
-        const text = (container.innerText || container.textContent || '').replace(/\s+/g, ' ').trim();
-        const match = text.match(/([\d,]+)\s*플레이크/);
-        if (match) {
-          return parseInt(match[1].replace(/,/g, ''), 10);
+    const selectors = [
+      'div[data-v-d30009fe]',
+      'p.stds-text.text-text4.line-clamp-2',
+      'p.stds-text.font-bold.text-title6',
+      'div.slot-machine-dialog__content'
+    ];
+
+    while (Date.now() - startTime < 3000) {
+      for (const selector of selectors) {
+        const nodes = [...document.querySelectorAll(selector)];
+        for (const el of nodes) {
+          const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          // "100 플레이크" 같은 보상 문구 우선 매칭
+          const match = text.match(/([\d,]+)\s*플레이크/);
+          if (match) {
+            return parseInt(match[1].replace(/,/g, ''), 10);
+          }
         }
       }
       await delay(100);
@@ -94,38 +98,44 @@ function startAutoSlotPull() {
     return 0;
   }
 
-  // 클릭 후 슬롯 애니메이션이 끝날 때까지 대기 (비활성화 -> 재활성화 전환 또는 마지막 판 1.5초 경과)
   async function waitForAnimationEnd() {
     const start = Date.now();
     let sawDisabled = false;
 
-    while (Date.now() - start < 8000) {
+    while (Date.now() - start < 7000) {
       const { btn, count } = findInternalSlotButton();
       if (!btn) break;
 
       const disabled = isButtonDisabled(btn);
       if (disabled) sawDisabled = true;
 
-      if (sawDisabled && !disabled) return;
-      if (count === 0 && Date.now() - start >= 1500) return;
+      if (sawDisabled && !disabled) {
+        await delay(250);
+        return;
+      }
+
+      if (!disabled && Date.now() - start >= 1500) {
+        return;
+      }
+
+      if (count === 0 && Date.now() - start >= 2000) {
+        return;
+      }
 
       await delay(150);
     }
   }
 
-  // 메인 실행 흐름
   async function run() {
     if (isRunning) return;
     isRunning = true;
     console.log('🚀 슬롯 자동 반복 스크립트 시작');
 
-    // 1. 초기 버튼 클릭으로 슬롯 팝업 열기
     const initialBtn = findInitialSlotButton();
     if (initialBtn) {
       initialBtn.click();
     }
 
-    // 2. 팝업 내부 슬롯 버튼과 잔여 횟수가 나타날 때까지 대기 (최대 5초)
     console.log('🔍 내부 슬롯 버튼 로딩 대기 중...');
     let btnInfo = { btn: null, count: null };
     const waitStart = Date.now();
@@ -147,7 +157,6 @@ function startAutoSlotPull() {
 
     let tries = 0;
 
-    // 3. 회차별 루프: 버튼 활성 대기 -> 클릭 -> 애니메이션 종료 대기 -> 플레이크 집계 -> 0회 시 종료
     while (!stopRequested) {
       let info = findInternalSlotButton();
       if (!info.btn) {
@@ -160,7 +169,6 @@ function startAutoSlotPull() {
         break;
       }
 
-      // 이전 동작이나 초기 상태에서 버튼이 비활성화되어 있다면 활성화될 때까지 대기
       while (!stopRequested && isButtonDisabled(info.btn)) {
         await delay(200);
         info = findInternalSlotButton();
@@ -169,23 +177,19 @@ function startAutoSlotPull() {
 
       if (stopRequested || !info.btn || info.count === 0) break;
 
-      // 슬롯 버튼 클릭
       info.btn.click();
       tries++;
       console.log(`✨ [${tries}회차] 슬롯 당기기 클릭 완료! (클릭 전 남은 횟수: ${info.count})`);
 
-      // 비활성화 상태 전환 틈을 준 뒤 애니메이션 종료 대기
       await delay(250);
       await waitForAnimationEnd();
 
-      // 이번 회차 결과 읽기 및 누적 합산
       const currentFlake = await getFlakeRewardWithRetry();
       totalFlakesSum += currentFlake;
       console.log(
         `🎁 [${tries}회차 결과] 당첨: ${currentFlake.toLocaleString()} 플레이크 | 💰 누적 합계: ${totalFlakesSum.toLocaleString()} 플레이크`
       );
 
-      // 잔여 횟수가 0이 되었으면 최종 결과 출력 후 종료
       const afterInfo = findInternalSlotButton();
       if (!afterInfo.btn || afterInfo.count === 0) {
         console.log(
