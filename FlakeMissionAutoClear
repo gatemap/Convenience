@@ -1,0 +1,72 @@
+(async function runMissionAndClose(options = {}) {
+  const {
+    text = '미션하기',
+    waitMs = 1500,          // 버튼 클릭 후 새 창이 열리기를 기다리는 시간(ms)
+    closeAfterMs = 1000,    // 열린 뒤 닫기 전 대기 시간(ms)
+    restoreOpen = true,     // 종료 후 window.open 원복 여부
+  } = options;
+
+  // 1. '미션하기' 텍스트가 포함된 버튼 찾기 (button / role="button" / input[type=button|submit])
+  const candidates = Array.from(
+    document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]')
+  );
+  const target = candidates.find((el) => {
+    const label = (el.innerText || el.value || el.textContent || '').trim();
+    return label.includes(text) && el.offsetParent !== null;
+  });
+
+  if (!target) {
+    console.warn(`[미션 자동화] "${text}" 버튼을 찾지 못했습니다.`);
+    return;
+  }
+
+  // 2. window.open 후킹으로 새 창 참조 수집
+  const opened = [];
+  const originalOpen = window.open;
+  window.open = function (...args) {
+    const win = originalOpen.apply(this, args);
+    opened.push({ args, win, openedAt: Date.now() });
+    console.log('[미션 자동화] 새 창 감지:', args[0] || '(주소 없음)');
+    return win;
+  };
+
+  try {
+    // 3. 실제 사용자 클릭에 가까운 이벤트 순서로 실행
+    target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    target.click();
+    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+
+    // 4. 비동기 핸들러(fetch/타이머 후 window.open) 대기
+    await new Promise((r) => setTimeout(r, waitMs));
+
+    if (opened.length === 0) {
+      console.info('[미션 자동화] window.open 호출이 잡히지 않았습니다. (모달/동일탭 이동/noopener 가능성)');
+      return;
+    }
+
+    await new Promise((r) => setTimeout(r, closeAfterMs));
+
+    // 5. 열린 창 닫기 시도
+    for (const item of opened) {
+      const win = item.win;
+      if (!win) {
+        console.warn('[미션 자동화] 참조가 null입니다 (팝업 차단 또는 noopener).');
+        continue;
+      }
+      try {
+        if (!win.closed) {
+          win.close();
+          console.log('[미션 자동화] 창 닫기 요청 완료:', item.args[0] || '');
+        }
+      } catch (err) {
+        console.warn('[미션 자동화] 창 닫기 실패:', err);
+      }
+    }
+  } finally {
+    if (restoreOpen) {
+      window.open = originalOpen;
+    }
+  }
+})();
