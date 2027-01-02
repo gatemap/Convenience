@@ -1,26 +1,43 @@
 (async function runMissionAndClose(options = {}) {
   const {
     text = '미션하기',
-    waitMs = 1500,          // 버튼 클릭 후 새 창이 열리기를 기다리는 시간(ms)
-    closeAfterMs = 1000,    // 열린 뒤 닫기 전 대기 시간(ms)
+    rewardText = '받기',
+    waitMs = 1500,          // 클릭 후 새 창이 열리기를 기다리는 시간(ms)
+    closeAfterMs = 4000,    // 트래킹/초기화 요청 완료를 기다린 뒤 닫기 전 시간(ms)
+    pollIntervalMs = 500,   // '받기' 버튼 전환 확인 간격(ms)
+    pollTimeoutMs = 6000,   // 새로고침 없이 '받기'를 기다리는 최대 시간(ms)
+    autoClickReward = false,// '받기'로 바뀌면 자동으로 한 번 누를지 여부
     restoreOpen = true,     // 종료 후 window.open 원복 여부
   } = options;
 
-  // 1. '미션하기' 텍스트가 포함된 버튼 찾기 (button / role="button" / input[type=button|submit])
-  const candidates = Array.from(
-    document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]')
-  );
-  const target = candidates.find((el) => {
-    const label = (el.innerText || el.value || el.textContent || '').trim();
-    return label.includes(text) && el.offsetParent !== null;
-  });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  if (!target) {
+  const findVisibleButtonByText = (targetText) => {
+    const candidates = Array.from(
+      document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]')
+    );
+    return candidates.find((el) => {
+      const label = (el.innerText || el.value || el.textContent || '').trim();
+      return label.includes(targetText) && el.offsetParent !== null;
+    });
+  };
+
+  const triggerReturnSignals = () => {
+    try {
+      window.focus();
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    } catch (err) {
+      console.warn('[미션 자동화] 포커스/가시성 이벤트 트리거 실패:', err);
+    }
+  };
+
+  const missionBtn = findVisibleButtonByText(text);
+  if (!missionBtn) {
     console.warn(`[미션 자동화] "${text}" 버튼을 찾지 못했습니다.`);
     return;
   }
 
-  // 2. window.open 후킹으로 새 창 참조 수집
   const opened = [];
   const originalOpen = window.open;
   window.open = function (...args) {
@@ -31,24 +48,21 @@
   };
 
   try {
-    // 3. 실제 사용자 클릭에 가까운 이벤트 순서로 실행
-    target.scrollIntoView({ block: 'center', behavior: 'instant' });
-    target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    target.click();
-    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    missionBtn.scrollIntoView({ block: 'center', behavior: 'instant' });
+    missionBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    missionBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    missionBtn.click();
+    missionBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
 
-    // 4. 비동기 핸들러(fetch/타이머 후 window.open) 대기
-    await new Promise((r) => setTimeout(r, waitMs));
+    await sleep(waitMs);
 
     if (opened.length === 0) {
-      console.info('[미션 자동화] window.open 호출이 잡히지 않았습니다. (모달/동일탭 이동/noopener 가능성)');
+      console.info('[미션 자동화] window.open 호출이 잡히지 않았습니다.');
       return;
     }
 
-    await new Promise((r) => setTimeout(r, closeAfterMs));
+    await sleep(closeAfterMs);
 
-    // 5. 열린 창 닫기 시도
     for (const item of opened) {
       const win = item.win;
       if (!win) {
@@ -63,6 +77,30 @@
       } catch (err) {
         console.warn('[미션 자동화] 창 닫기 실패:', err);
       }
+    }
+
+    // 닫힌 뒤 원래 탭 상태 갱신 유도
+    triggerReturnSignals();
+
+    // 새로고침 없이 '받기' 전환 여부 확인
+    const deadline = Date.now() + pollTimeoutMs;
+    let rewardBtn = null;
+    while (Date.now() < deadline) {
+      rewardBtn = findVisibleButtonByText(rewardText);
+      if (rewardBtn) break;
+      await sleep(pollIntervalMs);
+    }
+
+    if (rewardBtn) {
+      console.log(`[미션 자동화] "${rewardText}" 버튼으로 전환됨`);
+      if (autoClickReward) {
+        rewardBtn.click();
+        console.log(`[미션 자동화] "${rewardText}" 버튼 자동 클릭 완료`);
+      }
+    } else {
+      console.info(
+        `[미션 자동화] ${pollTimeoutMs}ms 내 "${rewardText}" 전환 미감지 (서버 반영 지연/체류 조건 가능). 필요 시 location.reload()로 확인하세요.`
+      );
     }
   } finally {
     if (restoreOpen) {
